@@ -1,0 +1,12 @@
+# p1 配息分析：富邦投資型保單標的代碼（每行一個）
+DSP5
+MLE20
+FRP4
+IGB5
+JFP11
+SCP6
+ACE17
+NGB2
+FDE32
+ESC1
+MLE24

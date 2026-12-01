@@ -27,6 +27,10 @@ jobs:
         continue-on-error: true
         run: python3 scripts/fetch_prices.py
 
+      - name: Fetch p1 dividend analysis feed
+        continue-on-error: true
+        run: python3 scripts/fetch_p1.py
+
       - name: Commit docs/data if changed
         run: |
           git config user.name "github-actions[bot]"
@@ -35,6 +39,6 @@ jobs:
           if git diff --cached --quiet; then
             echo "No data changes to commit"
           else
-            git commit -m "chore: update daily NAV, holdings, and prices"
+            git commit -m "chore: update daily NAV, holdings, prices, and p1 dividends"
             git push
           fi
