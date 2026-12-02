@@ -1,0 +1,42 @@
+name: fx-usd-twd
+
+# 平日大致對準台灣銀行換版時段（臺北 10:15、12:15、16:15）
+# 週末也跑一次，失敗不覆寫舊檔。
+on:
+  schedule:
+    - cron: "15 2 * * 1-5"
+    - cron: "15 4 * * 1-5"
+    - cron: "15 8 * * 1-5"
+    - cron: "30 6 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Fetch BOT USD 即期賣出
+        id: fx
+        run: python3 scripts/fetch_fx.py
+
+      - name: Commit fx/usd-twd.json if changed
+        if: success()
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          mkdir -p fx
+          git add fx/usd-twd.json
+          if git diff --cached --quiet; then
+            echo "No FX change to commit"
+          else
+            git commit -m "chore: update BOT USD spot selling rate"
+            git push
+          fi
