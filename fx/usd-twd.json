@@ -1,0 +1,8 @@
+{
+  "currencyPair": "USD/TWD",
+  "rateType": "台灣銀行牌告 即期賣出",
+  "rate": 33.02,
+  "timestamp": "2026-12-02T11:13:19+08:00",
+  "source": "台灣銀行牌告匯率（即期賣出）快照 · BOT flcsv 當日",
+  "sourceUrl": "https://rate.bot.com.tw/xrt/flcsv/0/day"
+}
