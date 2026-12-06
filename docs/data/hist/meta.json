@@ -1,1 +1,1 @@
-{"generatedAt":"2026-11-30T00:39:11+08:00","universe":362,"ok":362,"fail":0,"fails":[],"elapsedSec":90.3,"source":"https://query1.finance.yahoo.com/v8/finance/chart","interval":"1mo","years":20,"note":"Monthly adjclose when available (dividends/splits). TWSE=.TW, TPEx=.TWO, US=ticker."}
+{"generatedAt":"2026-12-07T00:40:33+08:00","universe":383,"ok":383,"fail":0,"fails":[],"elapsedSec":113.5,"source":"https://query1.finance.yahoo.com/v8/finance/chart","interval":"1mo","years":20,"note":"Monthly adjclose when available (dividends/splits). TWSE=.TW, TPEx=.TWO, US=ticker."}
