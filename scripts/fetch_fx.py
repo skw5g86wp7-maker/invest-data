@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Fetch 台灣銀行牌告 USD 即期賣出 and write fx/usd-twd.json.
 
-Tries official BOT CSV endpoints only. If every response is a challenge page
-or unparsable, leave the existing file untouched and exit non-zero.
-Never write a fake rate.
+Tries official BOT CSV endpoints first. The GitHub hosted runner is
+challenge-blocked by BOT, so fall back to HaoRate's open-data mirror of
+the BOT board (v3 canonical JSON, then the legacy latest.json).
+Mirror data is accepted only when its BOT publish time is today
+(Asia/Taipei) and the quote passes sanity checks. If every source
+fails or is stale, leave the existing file untouched and exit
+non-zero. Never write a fake rate.
 """
 from __future__ import annotations
-import csv, io, json, sys, urllib.error, urllib.request
+import csv, io, json, sys, urllib.request
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
@@ -14,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "fx" / "usd-twd.json"
 UA = "Mozilla/5.0 (compatible; invest-data-fx/1.0; +https://github.com/skw5g86wp7-maker/invest-data)"
 TZ = timezone(timedelta(hours=8))
+
+MIRROR_V3_URL = "https://app.haotool.org/ratewise/api/v3/latest.json"
+MIRROR_LEGACY_URL = "https://raw.githubusercontent.com/haotool/app/data/public/rates/latest.json"
 
 
 def official_urls(now=None):
@@ -76,22 +83,72 @@ def parse_bot_csv(text: str) -> float:
     raise RuntimeError("USD 即期賣出 not found")
 
 
+def _check_quote(buy: float, sell: float) -> float:
+    if not (20 < sell < 50):
+        raise RuntimeError(f"implausible USD spot sell rate: {sell}")
+    if buy > 0 and not (0.01 <= sell - buy <= 0.5):
+        raise RuntimeError(f"implausible USD spot spread: buy={buy} sell={sell}")
+    return sell
+
+
+def parse_mirror_v3(text: str, now=None) -> float:
+    """HaoRate v3 latest.json: BOT USD spot.sell with publish time."""
+    now = now or datetime.now(TZ)
+    data = json.loads(text)
+    for quote in data.get("quotes", []):
+        sq = quote.get("sourceQuote") or {}
+        if (
+            quote.get("providerId") != "bot"
+            or sq.get("subjectCurrency") != "USD"
+            or sq.get("originalSellField") != "spot.sell"
+            or quote.get("status") != "available"
+        ):
+            continue
+        published_raw = sq.get("sourcePublishedAt") or ""
+        published = datetime.fromisoformat(published_raw.replace("Z", "+00:00")).astimezone(TZ)
+        if published.date() != now.date():
+            raise RuntimeError(f"mirror BOT quote is stale: published {published.isoformat()}")
+        if published > now + timedelta(minutes=10):
+            raise RuntimeError(f"mirror BOT quote is from the future: {published.isoformat()}")
+        return _check_quote(float(sq["providerBuyPrice"]), float(sq["providerSellPrice"]))
+    raise RuntimeError("BOT USD spot.sell quote not found in mirror v3")
+
+
+def parse_mirror_legacy(text: str, now=None) -> float:
+    """HaoRate legacy latest.json: details.USD.spot.sell + updateTime."""
+    now = now or datetime.now(TZ)
+    data = json.loads(text)
+    update_time = str(data.get("updateTime") or "")
+    if not update_time.startswith(now.strftime("%Y/%m/%d")):
+        raise RuntimeError(f"mirror legacy data is stale: updateTime={update_time!r}")
+    spot = data["details"]["USD"]["spot"]
+    return _check_quote(float(spot["buy"]), float(spot["sell"]))
+
+
 def fetch(url: str) -> str:
-    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/csv,text/plain,*/*"})
+    req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/csv,application/json,text/plain,*/*"})
     with urllib.request.urlopen(req, timeout=30) as resp:
         return resp.read().decode("utf-8-sig", errors="replace")
 
 
+def sources(now=None):
+    """(url, label, parser) in preference order: official, then mirrors."""
+    items = [(url, label, parse_bot_csv) for url, label in official_urls(now)]
+    items.append((MIRROR_V3_URL, "HaoRate 開放資料鏡像 v3（台銀牌告）", parse_mirror_v3))
+    items.append((MIRROR_LEGACY_URL, "HaoRate 開放資料鏡像（台銀牌告）", parse_mirror_legacy))
+    return items
+
+
 def main():
     errors = []
-    for url, label in official_urls():
+    for url, label, parser in sources():
         try:
             text = fetch(url)
         except Exception as e:
             errors.append(f"{label}: fetch failed ({e})")
             continue
         try:
-            rate = parse_bot_csv(text)
+            rate = parser(text)
         except Exception as e:
             errors.append(f"{label}: {e}")
             continue
@@ -117,7 +174,7 @@ def main():
             print("rate unchanged")
         return 0
 
-    print("all official BOT endpoints failed:", file=sys.stderr)
+    print("all BOT FX sources failed:", file=sys.stderr)
     for e in errors:
         print(f"  - {e}", file=sys.stderr)
     return 3
