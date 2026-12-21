@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """Fetch 台灣銀行牌告 USD 即期賣出 and write fx/usd-twd.json.
 
-Tries official BOT CSV endpoints first. The GitHub hosted runner is
-challenge-blocked by BOT, so fall back to HaoRate's open-data mirror of
-the BOT board (v3 canonical JSON, then the legacy latest.json).
-Mirror data is accepted only when its BOT publish time is today
-(Asia/Taipei) and the quote passes sanity checks. If every source
-fails or is stale, leave the existing file untouched and exit
-non-zero. Never write a fake rate.
+Source order:
+1. Official BOT CSV endpoints (rate.bot.com.tw). GitHub-hosted runners are
+   sometimes challenge-blocked by BOT, so this may fail in Actions.
+2. HaoRate open-data API v3 (app.haotool.org), which republishes the BOT
+   board about every 5 minutes. Attribution per its terms is written into
+   the payload source field.
+
+Validation before writing: rate in a sane range, sell > buy when both are
+known, source date is today (Asia/Taipei) for the HaoRate path, and the move
+versus the previous file is at most 2%. If every source fails or fails
+validation, leave the existing file untouched and exit non-zero.
+Never write a fake rate.
 """
 from __future__ import annotations
 import csv, io, json, sys, urllib.request
@@ -18,9 +23,8 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / "fx" / "usd-twd.json"
 UA = "Mozilla/5.0 (compatible; invest-data-fx/1.0; +https://github.com/skw5g86wp7-maker/invest-data)"
 TZ = timezone(timedelta(hours=8))
-
-MIRROR_V3_URL = "https://app.haotool.org/ratewise/api/v3/latest.json"
-MIRROR_LEGACY_URL = "https://raw.githubusercontent.com/haotool/app/data/public/rates/latest.json"
+HAORATE_URL = "https://app.haotool.org/ratewise/api/v3/latest.json"
+HAORATE_ATTRIBUTION = "資料整理：HaoRate 匯率好工具（https://app.haotool.org/ratewise/）"
 
 
 def official_urls(now=None):
@@ -44,6 +48,17 @@ def parse_bot_csv(text: str) -> float:
     if not rows:
         raise RuntimeError("empty CSV")
     head = [h.strip() for h in rows[0]]
+
+    # Current BOT day CSV (Chinese):
+    # USD,本行買入,<cash buy>,<spot buy>,...,本行賣出,<cash sell>,<spot sell>,...
+    for row in rows[1:]:
+        cells = [c.strip() for c in row]
+        if cells and cells[0].upper() == "USD" and "本行賣出" in cells:
+            i = cells.index("本行賣出")
+            if i + 2 < len(cells):
+                rate = float(cells[i + 2])
+                if rate > 0:
+                    return rate
 
     # Chinese header: 即期賣出 column
     i_ccy = next((i for i, h in enumerate(head) if "幣別" in h or h.lower() == "currency"), 0)
@@ -83,46 +98,43 @@ def parse_bot_csv(text: str) -> float:
     raise RuntimeError("USD 即期賣出 not found")
 
 
-def _check_quote(buy: float, sell: float) -> float:
-    if not (20 < sell < 50):
-        raise RuntimeError(f"implausible USD spot sell rate: {sell}")
-    if buy > 0 and not (0.01 <= sell - buy <= 0.5):
-        raise RuntimeError(f"implausible USD spot spread: buy={buy} sell={sell}")
-    return sell
-
-
-def parse_mirror_v3(text: str, now=None) -> float:
-    """HaoRate v3 latest.json: BOT USD spot.sell with publish time."""
+def parse_haorate(payload: dict, now=None):
+    """Return (rate, buy, published_at_taipei) for BOT USD spot sell."""
     now = now or datetime.now(TZ)
-    data = json.loads(text)
-    for quote in data.get("quotes", []):
-        sq = quote.get("sourceQuote") or {}
+    for q in payload.get("quotes", []):
+        sq = q.get("sourceQuote") or {}
         if (
-            quote.get("providerId") != "bot"
-            or sq.get("subjectCurrency") != "USD"
-            or sq.get("originalSellField") != "spot.sell"
-            or quote.get("status") != "available"
+            q.get("providerId") == "bot"
+            and sq.get("subjectCurrency") == "USD"
+            and sq.get("priceCurrency") == "TWD"
+            and sq.get("deliveryMethod") == "account"
+            and sq.get("channel") == "online"
+            and sq.get("originalSellField") == "spot.sell"
         ):
-            continue
-        published_raw = sq.get("sourcePublishedAt") or ""
-        published = datetime.fromisoformat(published_raw.replace("Z", "+00:00")).astimezone(TZ)
-        if published.date() != now.date():
-            raise RuntimeError(f"mirror BOT quote is stale: published {published.isoformat()}")
-        if published > now + timedelta(minutes=10):
-            raise RuntimeError(f"mirror BOT quote is from the future: {published.isoformat()}")
-        return _check_quote(float(sq["providerBuyPrice"]), float(sq["providerSellPrice"]))
-    raise RuntimeError("BOT USD spot.sell quote not found in mirror v3")
+            rate = float(sq["providerSellPrice"])
+            buy = float(sq["providerBuyPrice"])
+            published = datetime.fromisoformat(
+                sq["sourcePublishedAt"].replace("Z", "+00:00")
+            ).astimezone(TZ)
+            if published.date() != now.date():
+                raise RuntimeError(
+                    f"HaoRate BOT board date {published.date()} is not today {now.date()}"
+                )
+            return rate, buy, published
+    raise RuntimeError("HaoRate v3: BOT USD spot quote not found")
 
 
-def parse_mirror_legacy(text: str, now=None) -> float:
-    """HaoRate legacy latest.json: details.USD.spot.sell + updateTime."""
-    now = now or datetime.now(TZ)
-    data = json.loads(text)
-    update_time = str(data.get("updateTime") or "")
-    if not update_time.startswith(now.strftime("%Y/%m/%d")):
-        raise RuntimeError(f"mirror legacy data is stale: updateTime={update_time!r}")
-    spot = data["details"]["USD"]["spot"]
-    return _check_quote(float(spot["buy"]), float(spot["sell"]))
+def validate(rate: float, buy, prev) -> None:
+    if not (25.0 < rate < 40.0):
+        raise RuntimeError(f"rate {rate} outside sane range 25-40")
+    if buy is not None and not (0 < buy < rate):
+        raise RuntimeError(f"spot buy {buy} not below sell {rate}")
+    if prev and isinstance(prev.get("rate"), (int, float)) and prev["rate"] > 0:
+        move = abs(rate - prev["rate"]) / prev["rate"]
+        if move > 0.02:
+            raise RuntimeError(
+                f"rate {rate} moved {move:.2%} vs previous {prev['rate']}, refusing"
+            )
 
 
 def fetch(url: str) -> str:
@@ -131,50 +143,70 @@ def fetch(url: str) -> str:
         return resp.read().decode("utf-8-sig", errors="replace")
 
 
-def sources(now=None):
-    """(url, label, parser) in preference order: official, then mirrors."""
-    items = [(url, label, parse_bot_csv) for url, label in official_urls(now)]
-    items.append((MIRROR_V3_URL, "HaoRate 開放資料鏡像 v3（台銀牌告）", parse_mirror_v3))
-    items.append((MIRROR_LEGACY_URL, "HaoRate 開放資料鏡像（台銀牌告）", parse_mirror_legacy))
-    return items
+def load_prev():
+    if OUT.exists():
+        try:
+            return json.loads(OUT.read_text(encoding="utf-8"))
+        except Exception:
+            return None
+    return None
+
+
+def write_payload(rate: float, timestamp: datetime, source: str, source_url: str, prev) -> int:
+    today = datetime.now(TZ).date()
+    if prev and prev.get("rate") == rate:
+        prev_ts = str(prev.get("timestamp", ""))
+        if prev_ts.startswith(today.isoformat()):
+            print(f"already current: rate={rate} date={today}, no rewrite")
+            return 0
+    payload = {
+        "currencyPair": "USD/TWD",
+        "rateType": "台灣銀行牌告 即期賣出",
+        "rate": rate,
+        "timestamp": timestamp.isoformat(timespec="seconds"),
+        "source": source,
+        "sourceUrl": source_url,
+    }
+    OUT.parent.mkdir(parents=True, exist_ok=True)
+    OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    print(f"wrote {OUT} rate={rate} time={payload['timestamp']} source={source}")
+    return 0
 
 
 def main():
+    prev = load_prev()
     errors = []
-    for url, label, parser in sources():
+
+    for url, label in official_urls():
         try:
-            text = fetch(url)
-        except Exception as e:
-            errors.append(f"{label}: fetch failed ({e})")
-            continue
-        try:
-            rate = parser(text)
+            rate = parse_bot_csv(fetch(url))
+            validate(rate, None, prev)
         except Exception as e:
             errors.append(f"{label}: {e}")
             continue
-        now = datetime.now(TZ)
-        payload = {
-            "currencyPair": "USD/TWD",
-            "rateType": "台灣銀行牌告 即期賣出",
-            "rate": rate,
-            "timestamp": now.isoformat(timespec="seconds"),
-            "source": f"台灣銀行牌告匯率（即期賣出）快照 · {label}",
-            "sourceUrl": url,
-        }
-        OUT.parent.mkdir(parents=True, exist_ok=True)
-        prev = None
-        if OUT.exists():
-            try:
-                prev = json.loads(OUT.read_text(encoding="utf-8"))
-            except Exception:
-                prev = None
-        OUT.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        print(f"wrote {OUT} rate={rate} via {label} time={payload['timestamp']}")
-        if prev and prev.get("rate") == rate:
-            print("rate unchanged")
-        return 0
+        return write_payload(
+            rate,
+            datetime.now(TZ),
+            f"台灣銀行牌告匯率（即期賣出）快照 · {label}",
+            url,
+            prev,
+        )
 
-    print("all BOT FX sources failed:", file=sys.stderr)
+    try:
+        rate, buy, published = parse_haorate(json.loads(fetch(HAORATE_URL)))
+        validate(rate, buy, prev)
+    except Exception as e:
+        errors.append(f"HaoRate v3: {e}")
+    else:
+        return write_payload(
+            rate,
+            published,
+            f"台灣銀行牌告匯率（即期賣出）· {HAORATE_ATTRIBUTION}",
+            HAORATE_URL,
+            prev,
+        )
+
+    print("all FX sources failed; existing file left untouched:", file=sys.stderr)
     for e in errors:
         print(f"  - {e}", file=sys.stderr)
     return 3
