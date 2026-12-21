@@ -1,10 +1,15 @@
 name: fx-usd-twd
 
-# Daily BOT fetch is done off GitHub Actions (the hosted runner is
-# challenge-blocked). Keep a manual dispatch in case a reachable
-# runner is added later. Failed scheduled runs should not email.
 on:
+  schedule:
+    - cron: "30 2 * * 1-5"
+    - cron: "30 3 * * 1-5"
+    - cron: "30 5 * * 1-5"
   workflow_dispatch:
+  push:
+    paths:
+      - ".github/workflows/fx.yml"
+      - "scripts/fetch_fx.py"
 
 permissions:
   contents: write
