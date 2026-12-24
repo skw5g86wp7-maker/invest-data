@@ -1,8 +1,8 @@
 {
   "currencyPair": "USD/TWD",
   "rateType": "台灣銀行牌告 即期賣出",
-  "rate": 33.17,
-  "timestamp": "2026-12-23T16:40:00+08:00",
+  "rate": 33.115,
+  "timestamp": "2026-12-24T17:01:00+08:00",
   "source": "台灣銀行牌告匯率（即期賣出）· 資料整理：HaoRate 匯率好工具（https://app.haotool.org/ratewise/）",
   "sourceUrl": "https://app.haotool.org/ratewise/api/v3/latest.json"
 }
