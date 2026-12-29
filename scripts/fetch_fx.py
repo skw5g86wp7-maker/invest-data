@@ -172,6 +172,32 @@ def write_payload(rate: float, timestamp: datetime, source: str, source_url: str
     print(f"wrote {OUT} rate={rate} time={payload['timestamp']} source={source}")
     return 0
 
+def update_history():
+    """Best-effort: merge recent Yahoo USD/TWD daily closes into fx/history.json.
+    Market-rate history for the trial site's fx-history page. Never raises."""
+    try:
+        url = "https://query1.finance.yahoo.com/v8/finance/chart/TWD=X?range=1mo&interval=1d"
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=30) as r:
+            data = json.loads(r.read())
+        result = data["chart"]["result"][0]
+        closes = result["indicators"]["quote"][0]["close"]
+        hist_path = ROOT / "fx" / "history.json"
+        hist = json.loads(hist_path.read_text()) if hist_path.exists() else {"rates": []}
+        rows = {d: v for d, v in hist.get("rates", [])}
+        for ts, close in zip(result["timestamp"], closes):
+            if close:
+                day = datetime.fromtimestamp(ts, timezone.utc).strftime("%Y-%m-%d")
+                if 25 < close < 40:
+                    rows[day] = round(close, 3)
+        hist["source"] = "Yahoo Finance USD/TWD market rate daily close"
+        hist["updated"] = max(rows)
+        hist["rates"] = [[d, rows[d]] for d in sorted(rows)]
+        hist_path.write_text(json.dumps(hist, separators=(",", ":")))
+        print(f"history updated to {hist['updated']} ({len(rows)} rows)")
+    except Exception as e:
+        print(f"history update skipped: {e}", file=sys.stderr)
+
 
 def main():
     prev = load_prev()
@@ -184,6 +210,7 @@ def main():
         except Exception as e:
             errors.append(f"{label}: {e}")
             continue
+        update_history()
         return write_payload(
             rate,
             datetime.now(TZ),
@@ -198,6 +225,7 @@ def main():
     except Exception as e:
         errors.append(f"HaoRate v3: {e}")
     else:
+        update_history()
         return write_payload(
             rate,
             published,
